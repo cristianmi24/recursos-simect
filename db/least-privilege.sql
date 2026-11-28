@@ -60,6 +60,7 @@ GRANT SELECT, INSERT, UPDATE ON auth_sessions TO rocas_runtime_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON research_sessions TO rocas_runtime_app;
 GRANT SELECT, INSERT, UPDATE ON rocas_project_state TO rocas_runtime_app;
 GRANT SELECT, INSERT ON researcher_audit_log TO rocas_runtime_app;
+GRANT SELECT, INSERT, UPDATE ON simect_overrides TO rocas_runtime_app;
 
 -- Herramienta local de altas: solo consulta e inserción de cuentas.
 GRANT SELECT, INSERT ON auth_users TO rocas_provisioner_app;

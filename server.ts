@@ -330,13 +330,15 @@ async function fetchSimectUsers(baseUrl: string, apiKey: string): Promise<Simect
   if (!upstream.ok) throw new Error(`SIMECT respondió ${upstream.status}`);
   const raw = await upstream.json();
   if (!Array.isArray(raw)) throw new Error('Respuesta inesperada de SIMECT');
-  return raw.map((row) => ({
+  const users = raw.map((row) => ({
     institucion_codigo: String(row.institucion_codigo ?? ''),
     institucion_nombre: String(row.institucion_nombre ?? ''),
     usuario: String(row.usuario ?? ''),
     nombres: String(row.nombres ?? ''),
     apellidos: String(row.apellidos ?? '')
   })).filter((row) => row.usuario && row.institucion_nombre);
+  // Ediciones hechas en esta app (no se escriben en SIMECT).
+  return applyOverrides(users, await loadOverrides());
 }
 
 // ---- Verificación de instituciones contra SIMECT (solo administración) ----
@@ -519,51 +521,78 @@ app.post('/api/admin/sessions/:id/student', writeLimiter, allowSameOrigin, async
   }
 });
 
-// ---- Edición en SIMECT (solo administración) ----
-// Se escribe en la base de SIMECT a través de su API de integración (misma X-API-Key) y luego se
-// sincronizan los formularios guardados aquí. Contrato esperado de SIMECT:
-//   PATCH /api/v1/integracion/instituciones  { nombre_actual, nombre_nuevo, prefijo_usuario? }
-//        -> { usuarios?: [{ usuario_anterior, usuario }] }  (códigos regenerados, si cambian)
-//   PATCH /api/v1/integracion/usuarios/:usuario  { nombres, apellidos }
-async function simectWrite(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const baseUrl = process.env.SIMECT_API_URL?.trim().replace(/\/$/, '');
-  const apiKey = process.env.SIMECT_API_KEY?.trim();
-  if (!baseUrl || !apiKey) throw Object.assign(new Error('La integración con SIMECT no está configurada.'), { status: 503 });
-  const upstream = await fetch(`${baseUrl}${path}`, {
-    method: 'PATCH',
-    headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000)
-  });
-  const data = await upstream.json().catch(() => ({})) as Record<string, unknown>;
-  if (!upstream.ok) {
-    const message = typeof data.error === 'string' ? data.error : typeof data.detail === 'string' ? data.detail : '';
-    throw Object.assign(new Error(message || `SIMECT respondió ${upstream.status}`), { simectStatus: upstream.status });
+// ---- Edición local de instituciones y estudiantes (solo administración) ----
+// SIMECT no se modifica: los cambios viven en la tabla simect_overrides de esta base y se aplican
+// encima de lo que devuelve la API de SIMECT (nombre de institución, código, nombres y apellidos).
+type Override = { kind: 'institution' | 'student'; original_key: string; new_key: string; nombres: string | null; apellidos: string | null };
+
+async function loadOverrides(): Promise<Override[]> {
+  if (!sql) return [];
+  try {
+    return (await sql`SELECT kind, original_key, new_key, nombres, apellidos FROM simect_overrides`) as Override[];
+  } catch (error) {
+    console.error('No se pudieron leer las ediciones locales (¿falta db/simect-overrides.sql?).', error instanceof Error ? error.message : 'Error desconocido');
+    return [];
   }
-  simectCache = null;
-  return data;
 }
 
-function simectFailure(res: Response, error: unknown, fallback: string) {
-  const status = (error as { status?: number })?.status;
-  const simectStatus = (error as { simectStatus?: number })?.simectStatus;
-  if (status === 503) { res.status(503).json({ error: (error as Error).message }); return; }
-  if (simectStatus && simectStatus >= 400 && simectStatus < 500) {
-    res.status(simectStatus === 404 ? 502 : 409).json({ error: simectStatus === 404 ? 'SIMECT aún no admite esta edición (endpoint no disponible).' : (error as Error).message });
-    return;
+function applyOverrides(users: SimectUser[], overrides: Override[]): SimectUser[] {
+  if (overrides.length === 0) return users;
+  const institutions = new Map(overrides.filter((o) => o.kind === 'institution').map((o) => [o.original_key, o.new_key]));
+  const students = new Map(overrides.filter((o) => o.kind === 'student').map((o) => [o.original_key, o]));
+  return users.map((user) => {
+    const student = students.get(user.usuario);
+    return {
+      ...user,
+      institucion_nombre: institutions.get(user.institucion_nombre) ?? user.institucion_nombre,
+      usuario: student?.new_key ?? user.usuario,
+      nombres: student?.nombres ?? user.nombres,
+      apellidos: student?.apellidos ?? user.apellidos
+    };
+  });
+}
+
+const editClean = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const CODE_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
+
+// Cambia institución y códigos en los formularios ya guardados.
+async function syncSessions(institutionFrom: string, institutionTo: string, codeMap: Map<string, string>): Promise<number> {
+  if (!sql) return 0;
+  const rows = await sql`SELECT id, payload FROM research_sessions` as Record<string, unknown>[];
+  let updated = 0;
+  for (const row of rows) {
+    const payload = parseJsonObject(row.payload) || {};
+    const next: Record<string, unknown> = { ...payload };
+    let changed = false;
+    if (institutionFrom && institutionTo && payload.institution === institutionFrom && institutionFrom !== institutionTo) { next.institution = institutionTo; changed = true; }
+    if (typeof payload.studentPseudonym === 'string' && codeMap.has(payload.studentPseudonym)) { next.studentPseudonym = codeMap.get(payload.studentPseudonym); changed = true; }
+    if (Array.isArray(payload.participantPseudonyms) && payload.participantPseudonyms.some((code) => codeMap.has(String(code)))) {
+      next.participantPseudonyms = payload.participantPseudonyms.map((code) => codeMap.get(String(code)) ?? String(code));
+      changed = true;
+    }
+    if (!changed) continue;
+    const done = await sql`UPDATE research_sessions SET payload = ${JSON.stringify(next)}::jsonb, updated_at = NOW() WHERE id = ${String(row.id)}::uuid RETURNING id`;
+    if (done[0]) updated += 1;
   }
-  console.error(fallback, error instanceof Error ? error.message : 'Error desconocido');
-  res.status(502).json({ error: fallback });
+  return updated;
+}
+
+async function upsertOverride(kind: string, originalKey: string, newKey: string, nombres: string | null, apellidos: string | null, userId: string) {
+  if (!sql) return;
+  await sql`
+    INSERT INTO simect_overrides (kind, original_key, new_key, nombres, apellidos, updated_by)
+    VALUES (${kind}, ${originalKey}, ${newKey}, ${nombres}, ${apellidos}, ${userId}::uuid)
+    ON CONFLICT (kind, original_key) DO UPDATE
+    SET new_key = EXCLUDED.new_key, nombres = EXCLUDED.nombres, apellidos = EXCLUDED.apellidos, updated_by = EXCLUDED.updated_by, updated_at = NOW()`;
 }
 
 app.patch('/api/admin/simect/institutions', writeLimiter, allowSameOrigin, async (req, res) => {
   const user = await requireUser(req, res);
   if (!user || !sql || !requireAdmin(user, res)) return;
-  const clean = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
-  const from = clean(req.body?.from, 200);
-  const to = clean(req.body?.to, 200);
-  const prefix = clean(req.body?.userPrefix, 20);
-  if (!from || !to || (to === from && !prefix)) {
+  const from = editClean(req.body?.from, 200);
+  const to = editClean(req.body?.to, 200);
+  const prefix = editClean(req.body?.userPrefix, 20);
+  if (!from || !to) {
     res.status(400).json({ error: 'Escribe el nuevo nombre de la institución.' });
     return;
   }
@@ -572,74 +601,85 @@ app.patch('/api/admin/simect/institutions', writeLimiter, allowSameOrigin, async
     return;
   }
   try {
-    const known = await freshSimectUsers();
-    if (!known.some((item) => item.institucion_nombre === from)) {
-      res.status(404).json({ error: 'Esa institución no existe en SIMECT.' });
+    const current = await freshSimectUsers();
+    const members = current.filter((item) => item.institucion_nombre === from);
+    if (members.length === 0 && !(await sql`SELECT 1 FROM research_sessions WHERE payload->>'institution' = ${from} LIMIT 1`)[0]) {
+      res.status(404).json({ error: 'Esa institución no existe.' });
       return;
     }
-    if (to !== from && known.some((item) => item.institucion_nombre === to)) {
-      res.status(409).json({ error: 'Ya existe otra institución con ese nombre en SIMECT.' });
+    if (to !== from && current.some((item) => item.institucion_nombre === to)) {
+      res.status(409).json({ error: 'Ya existe otra institución con ese nombre.' });
       return;
     }
-    const result = await simectWrite('/api/v1/integracion/instituciones', {
-      nombre_actual: from, nombre_nuevo: to, ...(prefix ? { prefijo_usuario: prefix } : {})
-    });
-    const mapping = new Map<string, string>();
-    if (Array.isArray(result.usuarios)) {
-      for (const item of result.usuarios as Record<string, unknown>[]) {
-        const before = String(item?.usuario_anterior ?? '');
-        const after = String(item?.usuario ?? '');
-        if (before && after && before !== after) mapping.set(before, after);
+    // Con prefijo nuevo, cada código cambia su parte inicial (hasta el primer dígito) por el prefijo.
+    const codeMap = new Map<string, string>();
+    if (prefix) {
+      const taken = new Set(current.map((item) => item.usuario));
+      for (const member of members) {
+        const next = prefix + member.usuario.replace(/^[^0-9]*/, '');
+        if (next === member.usuario) continue;
+        if (!CODE_PATTERN.test(next) || (taken.has(next) && !members.some((m) => m.usuario === next))) {
+          res.status(409).json({ error: `El código ${next} ya existe o no es válido; elige otro prefijo.` });
+          return;
+        }
+        codeMap.set(member.usuario, next);
       }
     }
-    // Sincroniza los formularios guardados aquí: nueva institución y códigos de estudiante.
-    const rows = await sql`SELECT id, instrument_code, payload FROM research_sessions WHERE payload->>'institution' = ${from}` as Record<string, unknown>[];
-    let updated = 0;
-    for (const row of rows) {
-      const payload = parseJsonObject(row.payload) || {};
-      const next: Record<string, unknown> = { ...payload, institution: to };
-      if (typeof payload.studentPseudonym === 'string' && mapping.has(payload.studentPseudonym)) next.studentPseudonym = mapping.get(payload.studentPseudonym);
-      if (Array.isArray(payload.participantPseudonyms)) next.participantPseudonyms = payload.participantPseudonyms.map((code) => mapping.get(String(code)) ?? String(code));
-      const done = await sql`
-        UPDATE research_sessions SET payload = ${JSON.stringify(next)}::jsonb, updated_at = NOW()
-        WHERE id = ${String(row.id)}::uuid AND payload->>'institution' = ${from} RETURNING id`;
-      if (done[0]) updated += 1;
+    // La clave de la edición es el valor original de SIMECT (puede haber sido renombrado antes).
+    const overrides = await loadOverrides();
+    const originalName = overrides.find((o) => o.kind === 'institution' && o.new_key === from)?.original_key ?? from;
+    await upsertOverride('institution', originalName, to, null, null, user.id);
+    const originalOf = (code: string) => overrides.find((o) => o.kind === 'student' && o.new_key === code)?.original_key ?? code;
+    for (const [oldCode, newCode] of codeMap) {
+      const existing = overrides.find((o) => o.kind === 'student' && o.new_key === oldCode);
+      const base = current.find((item) => item.usuario === oldCode);
+      await upsertOverride('student', originalOf(oldCode), newCode, existing?.nombres ?? base?.nombres ?? null, existing?.apellidos ?? base?.apellidos ?? null, user.id);
     }
+    simectCache = null;
+    const updated = await syncSessions(from, to, codeMap);
     await writeAuditEvent(user, {
-      action: 'update_session', entityType: 'institution', entityId: from.slice(0, 120),
-      summary: `Institución renombrada en SIMECT: «${from}» → «${to}»${mapping.size ? ` (${mapping.size} códigos de usuario cambiaron)` : ''}; ${updated} formularios sincronizados`
+      action: 'update_session', entityType: 'institution', entityId: from,
+      summary: `Institución editada localmente: «${from}» → «${to}»${codeMap.size ? ` (${codeMap.size} códigos cambiaron)` : ''}; ${updated} formularios actualizados`
     }).catch(() => null);
-    res.json({ ok: true, institution: to, sessionsUpdated: updated, codesChanged: mapping.size });
+    res.json({ ok: true, institution: to, sessionsUpdated: updated, codesChanged: codeMap.size });
   } catch (error) {
-    simectFailure(res, error, 'No se pudo editar la institución en SIMECT.');
+    responseError(res, error, 'No se pudo editar la institución.');
   }
 });
 
 app.patch('/api/admin/simect/students/:code', writeLimiter, allowSameOrigin, async (req, res) => {
   const user = await requireUser(req, res);
   if (!user || !sql || !requireAdmin(user, res)) return;
-  const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 120) : '');
-  const nombres = clean(req.body?.nombres);
-  const apellidos = clean(req.body?.apellidos);
   const code = req.params.code;
-  if (!nombres || !code || code.length > 80) {
-    res.status(400).json({ error: 'Escribe al menos los nombres del estudiante.' });
+  const newCode = editClean(req.body?.newCode, 40) || code;
+  const nombres = editClean(req.body?.nombres, 120);
+  const apellidos = editClean(req.body?.apellidos, 120);
+  if (!nombres || !CODE_PATTERN.test(newCode)) {
+    res.status(400).json({ error: 'Escribe los nombres y un código válido (letras, números, punto, guion).' });
     return;
   }
   try {
-    const known = await freshSimectUsers();
-    if (!known.some((item) => item.usuario === code)) {
-      res.status(404).json({ error: 'Ese estudiante no existe en SIMECT.' });
+    const current = await freshSimectUsers();
+    if (!current.some((item) => item.usuario === code)) {
+      res.status(404).json({ error: 'Ese estudiante no existe.' });
       return;
     }
-    await simectWrite(`/api/v1/integracion/usuarios/${encodeURIComponent(code)}`, { nombres, apellidos });
+    if (newCode !== code && current.some((item) => item.usuario === newCode)) {
+      res.status(409).json({ error: 'Ya existe otro estudiante con ese código.' });
+      return;
+    }
+    const overrides = await loadOverrides();
+    const original = overrides.find((o) => o.kind === 'student' && o.new_key === code)?.original_key ?? code;
+    await upsertOverride('student', original, newCode, nombres, apellidos, user.id);
+    simectCache = null;
+    const updated = newCode !== code ? await syncSessions('', '', new Map([[code, newCode]])) : 0;
     await writeAuditEvent(user, {
       action: 'update_session', entityType: 'student', entityId: code,
-      summary: `Datos del estudiante ${code} editados en SIMECT`
+      summary: `Estudiante editado localmente: ${code}${newCode !== code ? ` → ${newCode}` : ''}; ${updated} formularios actualizados`
     }).catch(() => null);
-    res.json({ ok: true, nombres, apellidos });
+    res.json({ ok: true, code: newCode, sessionsUpdated: updated });
   } catch (error) {
-    simectFailure(res, error, 'No se pudo editar el estudiante en SIMECT.');
+    responseError(res, error, 'No se pudo editar el estudiante.');
   }
 });
 

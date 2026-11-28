@@ -519,6 +519,130 @@ app.post('/api/admin/sessions/:id/student', writeLimiter, allowSameOrigin, async
   }
 });
 
+// ---- Edición en SIMECT (solo administración) ----
+// Se escribe en la base de SIMECT a través de su API de integración (misma X-API-Key) y luego se
+// sincronizan los formularios guardados aquí. Contrato esperado de SIMECT:
+//   PATCH /api/v1/integracion/instituciones  { nombre_actual, nombre_nuevo, prefijo_usuario? }
+//        -> { usuarios?: [{ usuario_anterior, usuario }] }  (códigos regenerados, si cambian)
+//   PATCH /api/v1/integracion/usuarios/:usuario  { nombres, apellidos }
+async function simectWrite(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const baseUrl = process.env.SIMECT_API_URL?.trim().replace(/\/$/, '');
+  const apiKey = process.env.SIMECT_API_KEY?.trim();
+  if (!baseUrl || !apiKey) throw Object.assign(new Error('La integración con SIMECT no está configurada.'), { status: 503 });
+  const upstream = await fetch(`${baseUrl}${path}`, {
+    method: 'PATCH',
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000)
+  });
+  const data = await upstream.json().catch(() => ({})) as Record<string, unknown>;
+  if (!upstream.ok) {
+    const message = typeof data.error === 'string' ? data.error : typeof data.detail === 'string' ? data.detail : '';
+    throw Object.assign(new Error(message || `SIMECT respondió ${upstream.status}`), { simectStatus: upstream.status });
+  }
+  simectCache = null;
+  return data;
+}
+
+function simectFailure(res: Response, error: unknown, fallback: string) {
+  const status = (error as { status?: number })?.status;
+  const simectStatus = (error as { simectStatus?: number })?.simectStatus;
+  if (status === 503) { res.status(503).json({ error: (error as Error).message }); return; }
+  if (simectStatus && simectStatus >= 400 && simectStatus < 500) {
+    res.status(simectStatus === 404 ? 502 : 409).json({ error: simectStatus === 404 ? 'SIMECT aún no admite esta edición (endpoint no disponible).' : (error as Error).message });
+    return;
+  }
+  console.error(fallback, error instanceof Error ? error.message : 'Error desconocido');
+  res.status(502).json({ error: fallback });
+}
+
+app.patch('/api/admin/simect/institutions', writeLimiter, allowSameOrigin, async (req, res) => {
+  const user = await requireUser(req, res);
+  if (!user || !sql || !requireAdmin(user, res)) return;
+  const clean = (value: unknown, max: number) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+  const from = clean(req.body?.from, 200);
+  const to = clean(req.body?.to, 200);
+  const prefix = clean(req.body?.userPrefix, 20);
+  if (!from || !to || (to === from && !prefix)) {
+    res.status(400).json({ error: 'Escribe el nuevo nombre de la institución.' });
+    return;
+  }
+  if (prefix && !/^[A-Za-z0-9_-]{1,20}$/.test(prefix)) {
+    res.status(400).json({ error: 'El prefijo solo admite letras, números, guion y guion bajo.' });
+    return;
+  }
+  try {
+    const known = await freshSimectUsers();
+    if (!known.some((item) => item.institucion_nombre === from)) {
+      res.status(404).json({ error: 'Esa institución no existe en SIMECT.' });
+      return;
+    }
+    if (to !== from && known.some((item) => item.institucion_nombre === to)) {
+      res.status(409).json({ error: 'Ya existe otra institución con ese nombre en SIMECT.' });
+      return;
+    }
+    const result = await simectWrite('/api/v1/integracion/instituciones', {
+      nombre_actual: from, nombre_nuevo: to, ...(prefix ? { prefijo_usuario: prefix } : {})
+    });
+    const mapping = new Map<string, string>();
+    if (Array.isArray(result.usuarios)) {
+      for (const item of result.usuarios as Record<string, unknown>[]) {
+        const before = String(item?.usuario_anterior ?? '');
+        const after = String(item?.usuario ?? '');
+        if (before && after && before !== after) mapping.set(before, after);
+      }
+    }
+    // Sincroniza los formularios guardados aquí: nueva institución y códigos de estudiante.
+    const rows = await sql`SELECT id, instrument_code, payload FROM research_sessions WHERE payload->>'institution' = ${from}` as Record<string, unknown>[];
+    let updated = 0;
+    for (const row of rows) {
+      const payload = parseJsonObject(row.payload) || {};
+      const next: Record<string, unknown> = { ...payload, institution: to };
+      if (typeof payload.studentPseudonym === 'string' && mapping.has(payload.studentPseudonym)) next.studentPseudonym = mapping.get(payload.studentPseudonym);
+      if (Array.isArray(payload.participantPseudonyms)) next.participantPseudonyms = payload.participantPseudonyms.map((code) => mapping.get(String(code)) ?? String(code));
+      const done = await sql`
+        UPDATE research_sessions SET payload = ${JSON.stringify(next)}::jsonb, updated_at = NOW()
+        WHERE id = ${String(row.id)}::uuid AND payload->>'institution' = ${from} RETURNING id`;
+      if (done[0]) updated += 1;
+    }
+    await writeAuditEvent(user, {
+      action: 'update_session', entityType: 'institution', entityId: from.slice(0, 120),
+      summary: `Institución renombrada en SIMECT: «${from}» → «${to}»${mapping.size ? ` (${mapping.size} códigos de usuario cambiaron)` : ''}; ${updated} formularios sincronizados`
+    }).catch(() => null);
+    res.json({ ok: true, institution: to, sessionsUpdated: updated, codesChanged: mapping.size });
+  } catch (error) {
+    simectFailure(res, error, 'No se pudo editar la institución en SIMECT.');
+  }
+});
+
+app.patch('/api/admin/simect/students/:code', writeLimiter, allowSameOrigin, async (req, res) => {
+  const user = await requireUser(req, res);
+  if (!user || !sql || !requireAdmin(user, res)) return;
+  const clean = (value: unknown) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 120) : '');
+  const nombres = clean(req.body?.nombres);
+  const apellidos = clean(req.body?.apellidos);
+  const code = req.params.code;
+  if (!nombres || !code || code.length > 80) {
+    res.status(400).json({ error: 'Escribe al menos los nombres del estudiante.' });
+    return;
+  }
+  try {
+    const known = await freshSimectUsers();
+    if (!known.some((item) => item.usuario === code)) {
+      res.status(404).json({ error: 'Ese estudiante no existe en SIMECT.' });
+      return;
+    }
+    await simectWrite(`/api/v1/integracion/usuarios/${encodeURIComponent(code)}`, { nombres, apellidos });
+    await writeAuditEvent(user, {
+      action: 'update_session', entityType: 'student', entityId: code,
+      summary: `Datos del estudiante ${code} editados en SIMECT`
+    }).catch(() => null);
+    res.json({ ok: true, nombres, apellidos });
+  } catch (error) {
+    simectFailure(res, error, 'No se pudo editar el estudiante en SIMECT.');
+  }
+});
+
 // Avisos para quien llenó el formulario: Administración le cambió la institución según SIMECT.
 app.get('/api/notices', async (req, res) => {
   const user = await requireUser(req, res);

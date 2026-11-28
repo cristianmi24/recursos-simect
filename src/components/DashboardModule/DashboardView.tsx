@@ -19,6 +19,7 @@ import {
   ArrowRight,
   Trash2,
   UserRoundPen,
+  Pencil,
   Users
 } from 'lucide-react';
 import { zipSync } from 'fflate';
@@ -156,6 +157,68 @@ export const DashboardView: React.FC = () => {
   const [studentEdit, setStudentEdit] = useState<{ sessionId: string; code: string } | null>(null);
   const [studentEditBusy, setStudentEditBusy] = useState(false);
   const [studentEditMessage, setStudentEditMessage] = useState<{ tone: 'ok' | 'error'; text: string; goTo?: { institution: string; code: string } } | null>(null);
+
+  // Edición en SIMECT: nombre de la institución (y prefijo de usuarios) y datos del estudiante.
+  const [simectEdit, setSimectEdit] = useState<{ kind: 'institution'; name: string; prefix: string } | { kind: 'student'; code: string; nombres: string; apellidos: string } | null>(null);
+  const [simectEditBusy, setSimectEditBusy] = useState(false);
+  const [simectEditMessage, setSimectEditMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const reloadSimectUsers = async () => {
+    try {
+      const response = await fetch('/api/simect/usuarios', { credentials: 'same-origin', cache: 'no-store' });
+      const data = response.ok ? await response.json() : null;
+      if (Array.isArray(data)) setSimectUsers(data);
+    } catch { /* se conserva la lista anterior */ }
+  };
+
+  const saveSimectEdit = async () => {
+    if (!simectEdit || !openInstitution) return;
+    setSimectEditBusy(true);
+    setSimectEditMessage(null);
+    try {
+      if (simectEdit.kind === 'institution') {
+        const response = await fetch('/api/admin/simect/institutions', {
+          method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from: openInstitution, to: simectEdit.name, userPrefix: simectEdit.prefix })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'No se pudo editar la institución.');
+        await Promise.all([reloadSimectUsers(), refreshSessions()]);
+        setSimectEdit(null);
+        setSimectEditMessage({ tone: 'ok', text: `Institución actualizada en SIMECT${data.codesChanged ? `; ${data.codesChanged} códigos de usuario cambiaron` : ''}. ${data.sessionsUpdated} formularios sincronizados.` });
+        navigate(['panel', data.institution]);
+      } else {
+        const response = await fetch(`/api/admin/simect/students/${encodeURIComponent(simectEdit.code)}`, {
+          method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nombres: simectEdit.nombres, apellidos: simectEdit.apellidos })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'No se pudo editar el estudiante.');
+        await reloadSimectUsers();
+        setSimectEdit(null);
+        setSimectEditMessage({ tone: 'ok', text: 'Estudiante actualizado en SIMECT.' });
+      }
+    } catch (error) {
+      setSimectEditMessage({ tone: 'error', text: error instanceof Error ? error.message : 'No se pudo guardar en SIMECT.' });
+    } finally {
+      setSimectEditBusy(false);
+    }
+  };
+
+  const simectEditPanel = (title: string, fields: React.ReactNode) => (
+    <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+      <p className="text-sm font-bold text-indigo-900">{title}</p>
+      {fields}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={simectEditBusy} onClick={() => void saveSimectEdit()} className="inline-flex min-h-11 items-center rounded-xl bg-indigo-700 px-4 text-sm font-bold text-white hover:bg-indigo-800 disabled:opacity-50">{simectEditBusy ? 'Guardando…' : 'Guardar en SIMECT'}</button>
+        <button type="button" onClick={() => setSimectEdit(null)} className="inline-flex min-h-11 items-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50">Cancelar</button>
+      </div>
+    </div>
+  );
+  const simectEditNote = simectEditMessage && (
+    <p role={simectEditMessage.tone === 'error' ? 'alert' : 'status'} className={`rounded-xl border p-3 text-sm font-semibold ${simectEditMessage.tone === 'error' ? 'border-red-300 bg-red-50 text-red-900' : 'border-emerald-300 bg-emerald-50 text-emerald-900'}`}>{simectEditMessage.text}</p>
+  );
+  const inputClass = 'min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900';
 
   useEffect(() => {
     let active = true;
@@ -689,6 +752,10 @@ export const DashboardView: React.FC = () => {
                   <p className="text-xs text-slate-500">{institution.sessions.length} formularios · {entries.length} estudiantes</p>
                 </div>
               </div>
+              <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => { setSimectEditMessage(null); setSimectEdit(simectEdit?.kind === 'institution' ? null : { kind: 'institution', name: institution.name, prefix: '' }); }} aria-expanded={simectEdit?.kind === 'institution'} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-indigo-300 bg-white px-3 text-xs font-bold text-indigo-900 hover:bg-indigo-50">
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Editar institución
+              </button>
               <button
                 type="button"
                 onClick={() => void downloadZip(institution.sessions, `audios_${safeName(institution.name)}`)}
@@ -697,7 +764,20 @@ export const DashboardView: React.FC = () => {
               >
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" /> Audios de esta institución (ZIP)
               </button>
+              </div>
             </header>
+            {simectEditNote}
+            {simectEdit?.kind === 'institution' && simectEditPanel('Editar institución en SIMECT', (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs font-semibold text-slate-700">Nombre de la institución
+                  <input value={simectEdit.name} onChange={(event) => setSimectEdit({ ...simectEdit, name: event.target.value })} maxLength={200} className={inputClass} />
+                </label>
+                <label className="space-y-1 text-xs font-semibold text-slate-700">Nuevo prefijo de usuarios (opcional)
+                  <input value={simectEdit.prefix} onChange={(event) => setSimectEdit({ ...simectEdit, prefix: event.target.value })} maxLength={20} placeholder="Déjalo vacío para conservar los códigos" className={inputClass} />
+                </label>
+                <p className="text-xs text-slate-600 sm:col-span-2">Cambia el nombre en la base de SIMECT y en los formularios guardados aquí. Si indicas un prefijo, SIMECT regenera los usuarios de la institución y los formularios se actualizan con los nuevos códigos.</p>
+              </div>
+            ))}
             {entries.length === 0 && <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">Sin estudiantes registrados.</p>}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {entries.map(([code, list]) => {
@@ -752,7 +832,21 @@ export const DashboardView: React.FC = () => {
                   <p className="text-xs text-slate-500">{openInstitution} · {list.length} {list.length === 1 ? 'formulario' : 'formularios'}</p>
                 </div>
               </div>
+              {simectEditNote}
+              {simectEdit?.kind === 'student' && simectEditPanel(`Editar estudiante ${code} en SIMECT`, (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs font-semibold text-slate-700">Nombres
+                    <input value={simectEdit.nombres} onChange={(event) => setSimectEdit({ ...simectEdit, nombres: event.target.value })} maxLength={120} className={inputClass} />
+                  </label>
+                  <label className="space-y-1 text-xs font-semibold text-slate-700">Apellidos
+                    <input value={simectEdit.apellidos} onChange={(event) => setSimectEdit({ ...simectEdit, apellidos: event.target.value })} maxLength={120} className={inputClass} />
+                  </label>
+                </div>
+              ))}
               <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => { const user = simectUsers.find((item) => item.usuario === code); setSimectEditMessage(null); setSimectEdit(simectEdit?.kind === 'student' ? null : { kind: 'student', code, nombres: user?.nombres || '', apellidos: user?.apellidos || '' }); }} aria-expanded={simectEdit?.kind === 'student'} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-indigo-300 bg-white px-3 text-xs font-bold text-indigo-900 hover:bg-indigo-50">
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Editar estudiante
+                </button>
                 {pendingCount > 0 && (
                   <button type="button" onClick={() => void transcribeStudent(openStudent, list)} disabled={Boolean(transcribing) || serverBusy} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-teal-700 px-3 text-xs font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
                     <Languages className="h-3.5 w-3.5" aria-hidden="true" /> {transcribing === openStudent ? 'Transcribiendo…' : `Transcribir audios (${pendingCount})`}

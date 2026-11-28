@@ -167,7 +167,7 @@ export interface AuditLogEntry {
   id: string;
   timestamp: string;
   action: 'create_session' | 'update_session' | 'delete_session' | 'create_category' | 'update_category' | 'create_code' | 'review_code' | 'triangulate' | 'export_data' | 'system_reset' | 'create_user' | 'update_user';
-  entityType: 'session' | 'category' | 'coded_fragment' | 'triangulation' | 'system' | 'user';
+  entityType: 'session' | 'category' | 'coded_fragment' | 'triangulation' | 'system' | 'user' | 'institution' | 'student';
   entityId: string;
   researcher: string;
   summary: string;

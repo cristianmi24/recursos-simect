@@ -17,6 +17,7 @@ import { INITIAL_CATEGORIES } from '../data/initialCategories';
 export type ActiveTab =
   | 'dashboard'
   | 'audios'
+  | 'observation'
   | 'intake'
   | 'categories'
   | 'coding'
@@ -31,6 +32,7 @@ export type AppMode = 'responder' | 'admin';
 const TAB_ROUTES: Record<ActiveTab, string> = {
   dashboard: 'panel',
   audios: 'audios',
+  observation: 'observacion',
   intake: 'registro',
   categories: 'categorias',
   coding: 'codificacion',
@@ -193,6 +195,8 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode; user: AuthUs
   useEffect(() => {
     const expected = !isAdminUser || appMode === 'responder' ? FORMS_ROUTE : TAB_ROUTES[activeTab];
     if (route === expected) return;
+    // El tutor también tiene la sección de observación estructurada.
+    if (!isAdminUser && route === TAB_ROUTES.observation) return;
     const known = isAdminUser ? route === FORMS_ROUTE || Boolean(tabFromRoute(route)) : route === FORMS_ROUTE;
     navigate([expected], { replace: !known });
     // eslint-disable-next-line react-hooks/exhaustive-deps

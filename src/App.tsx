@@ -18,11 +18,12 @@ import { TriangulationView } from './components/TriangulationModule/Triangulatio
 import { ReportsView } from './components/ReportsModule/ReportsView';
 import { AuditExportView } from './components/AuditExportModule/AuditExportView';
 import { AudiosView } from './components/AudiosModule/AudiosView';
+import { ObservationView } from './components/ObservationModule/ObservationView';
 import { DashboardView } from './components/DashboardModule/DashboardView';
 import { TutorDataEntryFlow } from './components/DataEntryModule/TutorDataEntryFlow';
 import { UsersView } from './components/UsersModule/UsersView';
 import { LoadingScreen } from './components/LoadingScreen';
-import { TOP_LEVEL_ROUTES, currentSegments } from './utils/router';
+import { TOP_LEVEL_ROUTES, currentSegments, useSegments } from './utils/router';
 import { DialogProvider } from './components/DialogProvider';
 import { MobileQuickBar } from './components/MobileQuickBar';
 import { OfflineNotice } from './components/OfflineNotice';
@@ -30,6 +31,7 @@ import { InstitutionNotice } from './components/InstitutionNotice';
 
 const MainContent: React.FC<{ role: AuthUser['role'] }> = ({ role }) => {
   const { appMode, activeTab, dataStatus, dataError, persistenceError, sessionsTruncated, retryData } = useProject();
+  const section = useSegments()[0];
 
   if (dataStatus === 'loading') {
     return <LoadingScreen message="Cargando tus datos de SIMECT…" />;
@@ -46,7 +48,7 @@ const MainContent: React.FC<{ role: AuthUser['role'] }> = ({ role }) => {
   if (role === 'tutor' || appMode === 'responder') {
     return (
       <main className="app-content flex-1 max-w-7xl w-full mx-auto px-4 py-8">
-        {syncNotice}{limitNotice}<TutorDataEntryFlow />
+        {syncNotice}{limitNotice}{role === 'tutor' && section === 'observacion' ? <ObservationView /> : <TutorDataEntryFlow />}
       </main>
     );
   }
@@ -56,6 +58,7 @@ const MainContent: React.FC<{ role: AuthUser['role'] }> = ({ role }) => {
       {syncNotice}{limitNotice}
       {activeTab === 'dashboard' && <DashboardView />}
       {activeTab === 'audios' && <AudiosView />}
+      {activeTab === 'observation' && <ObservationView />}
       {activeTab === 'categories' && <CategoryMatrixView />}
       {activeTab === 'coding' && <CodingWorkspaceView />}
       {activeTab === 'triangulation' && <TriangulationView />}

@@ -4,6 +4,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ClipboardList,
+  Eye,
   FileText,
   FolderTree,
   GitCompare,
@@ -52,7 +53,8 @@ export const AdminSidebar: React.FC<{ mobileOpen: boolean; onCloseMobile: () => 
       title: 'Panel',
       items: [
         { id: 'dashboard', label: 'Panel', hint: 'Formularios por institución', tone: 'sage', icon: <LayoutDashboard aria-hidden="true" />, badge: sessions.length },
-        { id: 'audios', label: 'Audios', hint: 'Chat con las transcripciones', tone: 'teal', icon: <MessagesSquare aria-hidden="true" /> }]
+        { id: 'audios', label: 'Audios', hint: 'Chat con las transcripciones', tone: 'teal', icon: <MessagesSquare aria-hidden="true" /> },
+        { id: 'observation', label: 'Observación estructurada', hint: 'Por institución y pregunta', tone: 'steel', icon: <Eye aria-hidden="true" />, badge: sessions.filter((session) => session.instrumentType === 'OBS').length }]
     },
     {
       title: 'Análisis',

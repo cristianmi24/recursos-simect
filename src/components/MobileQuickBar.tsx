@@ -1,5 +1,5 @@
 import React from 'react';
-import { ClipboardList, Eye, Headphones, LayoutDashboard, Mic, Send, Users, UsersRound } from 'lucide-react';
+import { ClipboardList, Eye, FileText, Headphones, LayoutDashboard, Mic, Send, Users, UsersRound } from 'lucide-react';
 import { useProject, type ActiveTab } from '../context/ProjectContext';
 import { navigate, useSegments } from '../utils/router';
 import type { AuthUser } from '../context/AuthContext';
@@ -13,6 +13,7 @@ export type QuickAction = { id: string; label: string; icon: React.ElementType; 
 export function useQuickActions(role: AuthUser['role']): QuickAction[] {
   const { appMode, setAppMode, activeTab, setActiveTab } = useProject();
   const inForms = role === 'tutor' || appMode === 'responder';
+  const section = useSegments()[0];
 
   const goTab = (tab: ActiveTab) => { setAppMode('admin'); setActiveTab(tab); };
   const newForm = (type: InstrumentType) => navigate(['formularios', 'nuevo', type]);
@@ -35,7 +36,8 @@ export function useQuickActions(role: AuthUser['role']): QuickAction[] {
             navigate(['formularios']);
             window.setTimeout(() => document.getElementById('tutor-history-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
           }
-        }
+        },
+        { id: 'resultados', label: 'Resultados', icon: FileText, active: section === 'observacion', onClick: () => navigate(['observacion']) }
       ];
 }
 
@@ -57,7 +59,7 @@ export const MobileQuickBar: React.FC<{ role: AuthUser['role'] }> = ({ role }) =
                 type="button"
                 onClick={onClick}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-16 w-full flex-col items-center justify-center gap-1 px-1 text-[11px] font-bold ${active ? 'text-emerald-800' : 'text-slate-600 active:bg-slate-100'}`}
+                className={`flex min-h-16 w-full flex-col items-center justify-center gap-1 px-0.5 text-[11px] font-bold ${active ? 'text-emerald-800' : 'text-slate-600 active:bg-slate-100'}`}
               >
                 <span className={`flex h-8 w-12 items-center justify-center rounded-full ${active ? 'bg-emerald-100' : ''}`}><Icon className="h-5 w-5" aria-hidden="true" /></span>
                 <span className="max-w-full truncate">{label}</span>

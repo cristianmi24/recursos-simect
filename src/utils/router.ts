@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 const NAVIGATE_EVENT = 'simect:navigate';
 
 export const TOP_LEVEL_ROUTES = [
-  'panel', 'audios', 'categorias', 'codificacion', 'triangulacion', 'reportes', 'registro', 'auditoria', 'usuarios', 'formularios'
+  'panel', 'audios', 'observacion', 'categorias', 'codificacion', 'triangulacion', 'reportes', 'registro', 'auditoria', 'usuarios', 'formularios'
 ] as const;
 
 export function currentSegments(): string[] {

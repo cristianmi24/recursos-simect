@@ -64,6 +64,8 @@ app.use(helmet({
   contentSecurityPolicy: {
     useDefaults: true,
     directives: {
+      // El generador de PDF compila WebAssembly en el navegador.
+      'script-src': ["'self'", "'wasm-unsafe-eval'"],
       'connect-src': ["'self'", ...(r2Origin ? [r2Origin] : [])],
       'media-src': ["'self'", 'blob:', ...(r2Origin ? [r2Origin] : [])]
     }

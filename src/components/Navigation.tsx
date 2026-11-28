@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useProject, type ActiveTab } from '../context/ProjectContext';
 import { useQuickActions } from './MobileQuickBar';
+import { navigate, useSegments } from '../utils/router';
 import {
   LayoutDashboard,
   LogOut,
@@ -9,6 +10,7 @@ import {
   Send,
   ChevronRight,
   CircleHelp,
+  Eye,
   X
 } from 'lucide-react';
 
@@ -25,6 +27,7 @@ export const MOD_KEY_LABEL = isMac ? '⌘' : 'Ctrl';
 const BREADCRUMB_LABELS: Record<ActiveTab, string> = {
   dashboard: 'Panel',
   audios: 'Audios',
+  observation: 'Observación estructurada',
   categories: 'Categorías',
   coding: 'Codificación',
   triangulation: 'Triangulación',
@@ -37,11 +40,13 @@ const BREADCRUMB_LABELS: Record<ActiveTab, string> = {
 export const WorkspaceBreadcrumbs: React.FC = () => {
   const { user } = useAuth();
   const { activeTab, appMode } = useProject();
+  const section = useSegments()[0];
   if (!user) return null;
 
   const isForms = user.role === 'tutor' || appMode === 'responder';
   const parentLabel = isForms ? (user.role === 'tutor' ? 'Área del tutor' : 'Espacio de trabajo') : 'Administración';
-  const currentLabel = isForms ? 'Formularios' : BREADCRUMB_LABELS[activeTab];
+  const formsLabel = user.role === 'tutor' && section === 'observacion' ? BREADCRUMB_LABELS.observation : 'Formularios';
+  const currentLabel = isForms ? formsLabel : BREADCRUMB_LABELS[activeTab];
 
   return (
     <nav className="workspace-breadcrumbs" aria-label="Migas de pan">
@@ -72,6 +77,7 @@ export const Navigation: React.FC<{ onOpenSidebar?: () => void; sidebarOpen?: bo
   const userRole = user?.role ?? 'tutor';
   const headerRef = useRef<HTMLElement>(null);
   const quickActions = useQuickActions(userRole);
+  const inObservation = useSegments()[0] === 'observacion';
   const goToSection = (tab: ActiveTab | 'forms') => {
     if (tab === 'forms') {
       setAppMode('responder');
@@ -207,9 +213,14 @@ export const Navigation: React.FC<{ onOpenSidebar?: () => void; sidebarOpen?: bo
               </button>
             </div>
           ) : (
-            <span className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800">
-              <Send className="w-3.5 h-3.5" /> Módulo tutor
-            </span>
+            <div className="mode-switch" aria-label="Secciones del tutor">
+              <button type="button" aria-pressed={!inObservation} onClick={() => navigate(['formularios'])} className="mode-switch-option mode-switch-option--admin">
+                <Send className="w-3.5 h-3.5" /><span>Formularios</span>
+              </button>
+              <button type="button" aria-pressed={inObservation} onClick={() => navigate(['observacion'])} className="mode-switch-option mode-switch-option--admin">
+                <Eye className="w-3.5 h-3.5" /><span>Observación estructurada</span>
+              </button>
+            </div>
           )}
 
           <button
